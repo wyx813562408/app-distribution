@@ -10,16 +10,19 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
           node-version: 22
-      - uses: actions/setup-java@v4
+          package-manager-cache: false
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '21'
+          cache: maven
+          cache-dependency-path: server/pom.xml
       - name: 构建管理端
         working-directory: admin
         run: |
@@ -27,7 +30,8 @@ jobs:
           npm run build
       - name: 测试并打包服务端
         working-directory: server
-        run: sh mvnw -B -ntp clean package
+        # 托管运行器自带 Maven，避免为每次构建重复下载 Wrapper 发行包。
+        run: mvn -B -ntp clean package
       - name: 测试安装包解析与上传脚本
         run: python3 -m unittest discover -s scripts -p 'test_*.py' -v
       - name: 校验部署配置
