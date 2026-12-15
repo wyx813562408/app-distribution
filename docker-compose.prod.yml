@@ -1,0 +1,10 @@
+name: app-distribution
+services:
+  api:
+    image: ${DIST_IMAGE:?set versioned DIST_IMAGE}
+    environment:
+      SECURE_COOKIE: "true"
+      PUBLIC_ORIGIN: ${PUBLIC_ORIGIN:?set PUBLIC_ORIGIN}
+    logging: {driver: local, options: {max-size: "10m", max-file: "3"}}
+  db:
+    logging: {driver: local, options: {max-size: "10m", max-file: "3"}}

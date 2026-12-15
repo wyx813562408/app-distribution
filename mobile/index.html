@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+    <meta name="color-scheme" content="light dark" />
+    <title>应用安装 · 分发台</title>
+    <link rel="icon" href="/mobile/logo.svg" />
+    <link rel="stylesheet" href="/mobile/style.css" />
+    <script defer src="/mobile/install.js"></script>
+  </head>
+  <body>
+    <header><img src="/mobile/logo.svg" width="26" alt="" /><strong id="brand">分发台</strong> <span>团队试装</span></header>
+    <main>
+      <div id="icon" aria-hidden="true">↓</div>
+      <h1 id="name">正在获取版本…</h1>
+      <div id="options" aria-label="选择平台"></div>
+      <p id="meta" hidden></p>
+      <div id="message" role="status" hidden></div>
+      <a id="install" hidden></a>
+      <p id="guide" hidden></p>
+      <section id="changes" hidden>
+        <h2>更新说明</h2>
+        <div id="notes"></div>
+      </section>
+    </main>
+    <footer>仅供指定测试人员使用，请勿转发安装链接。</footer>
+  </body>
+</html>

@@ -1,0 +1,7 @@
+* text=auto
+*.sh text eol=lf
+*.py text eol=lf
+*.java text eol=lf
+*.png binary
+server/mvnw text eol=lf
+scripts/dc text eol=lf

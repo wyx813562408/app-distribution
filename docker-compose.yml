@@ -1,0 +1,74 @@
+name: app-distribution-dev
+services:
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_PASSWORD: ${PG_ADMIN_PASSWORD:?set PG_ADMIN_PASSWORD}
+      POSTGRES_DB: distribution
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -h 127.0.0.1 -d distribution"]
+      interval: 3s
+      timeout: 5s
+      retries: 30
+    networks: [private]
+    volumes: [pgdata:/var/lib/postgresql/data]
+    mem_limit: 512m
+    cpus: 1.0
+  init:
+    image: postgres:17-alpine
+    depends_on:
+      db: {condition: service_healthy}
+    environment:
+      PGPASSWORD: ${PG_ADMIN_PASSWORD:?set PG_ADMIN_PASSWORD}
+      DIST_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD}
+    networks: [private]
+    entrypoint: ["/bin/sh","-ec"]
+    command:
+      - |
+        psql -h db -U postgres -d distribution -v ON_ERROR_STOP=1 <<'SQL'
+        \getenv pw DIST_PASSWORD
+        SELECT format('CREATE ROLE distribution LOGIN PASSWORD %L', :'pw')
+        WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'distribution') \gexec
+        ALTER DATABASE distribution OWNER TO distribution;
+        SQL
+  api:
+    image: ${DIST_IMAGE:-app-distribution:local}
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile
+      target: ${DIST_BUILD_TARGET:-source}
+    depends_on:
+      init: {condition: service_completed_successfully}
+    restart: unless-stopped
+    environment:
+      DB_URL: jdbc:postgresql://db:5432/distribution
+      DB_USER: distribution
+      DB_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+      SECURE_COOKIE: "false"
+      SITE_NAME: ${SITE_NAME:-分发台}
+      MAX_VERSIONS: ${MAX_VERSIONS:-5}
+      PUBLIC_ORIGIN: ${PUBLIC_ORIGIN:-http://127.0.0.1:8081}
+      DOWNLOADS_ENABLED: ${DOWNLOADS_ENABLED:-true}
+      RESERVE_BYTES: ${RESERVE_BYTES:-536870912}
+    ports: ["127.0.0.1:${DIST_PORT:-8081}:8081"]
+    networks: [private,edge]
+    volumes: [packages:/packages]
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    mem_limit: 2g
+    cpus: 2.0
+    pids_limit: 240
+    healthcheck:
+      test: ["CMD","curl","-fsS","http://127.0.0.1:8081/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 25s
+networks:
+  private: {internal: true}
+  edge: {}
+volumes:
+  pgdata: {}
+  packages: {}

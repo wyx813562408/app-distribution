@@ -1,0 +1,18 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+files=(-f docker-compose.yml)
+project=app-distribution-dev
+case "${DIST_ENV:-dev}" in
+  dev|prod) ;;
+  *) echo "DIST_ENV 只接受 dev 或 prod" >&2; exit 2 ;;
+esac
+if [[ "${DIST_ENV:-dev}" == prod ]]; then
+  project=app-distribution
+  files+=(-f docker-compose.prod.yml)
+fi
+if [[ -n "${DIST_DRILL:-}" ]]; then
+  [[ "$DIST_DRILL" =~ ^[a-z0-9-]+$ ]] || exit 2
+  project="app-distribution-drill-$DIST_DRILL"
+fi
+exec docker compose -p "$project" "${files[@]}" "$@"
