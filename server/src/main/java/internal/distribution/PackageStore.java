@@ -5,6 +5,8 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 import org.springframework.web.multipart.MultipartFile;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.io.*;
 import java.nio.file.*;
@@ -66,6 +68,18 @@ class LocalStore implements PackageStore {
 
     public void commit(Pending file, String id) throws IOException {
         Files.move(file.path(), path(id), StandardCopyOption.ATOMIC_MOVE);
+        // 仅在明确回滚时撤销原子移动。提交状态不明时由定期核对处理，避免误删已提交的包。
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCompletion(int status) {
+                if (status != STATUS_ROLLED_BACK) return;
+                try {
+                    Files.move(path(id), file.path(), StandardCopyOption.ATOMIC_MOVE);
+                } catch (IOException failure) {
+                    org.slf4j.LoggerFactory.getLogger(LocalStore.class).warn("回滚文件等待后台核对");
+                }
+            }
+        });
     }
 
     public Resource read(String id) {

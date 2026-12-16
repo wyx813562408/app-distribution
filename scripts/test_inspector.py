@@ -9,7 +9,7 @@ import tempfile
 import unittest
 import zipfile
 
-from inspect_package import inspect, profile_type, archive_check
+from inspect_package import inspect, profile_type, archive_check, android_display, ios_display
 
 
 def tool(*args, data=b""):
@@ -53,6 +53,37 @@ class InspectorTest(unittest.TestCase):
             with zipfile.ZipFile(path) as z:
                 self.assertRaises(ValueError, archive_check, z)
 
+    def test_android_labels_density_and_adaptive_icon(self):
+        output = """sdkVersion:'26'
+application-label:'Notes'
+application-label-zh-CN:'云笔记'
+application-icon-160:'res/mipmap-mdpi/notes.png'
+application-icon-480:'res/mipmap-xxhdpi/notes.png'
+application: label='Notes' icon='res/mipmap-anydpi-v26/notes.xml'
+"""
+        with zipfile.ZipFile(self.root / "icons.apk", "w") as z:
+            z.writestr("res/mipmap-mdpi/notes.png", b"small")
+            z.writestr("res/mipmap-xxhdpi/notes.png", b"large")
+            result = android_display(z, "", output)
+            self.assertEqual(result["name"], "云笔记")
+            self.assertEqual(result["minimum"], "26")
+            self.assertEqual(result["iconEntry"], "res/mipmap-xxhdpi/notes.png")
+            self.assertEqual(android_display(z, "", output.splitlines()[-1])["iconEntry"],
+                             "res/mipmap-mdpi/notes.png")
+
+    def test_ios_localized_name_does_not_use_extension(self):
+        prefix = "Payload/Demo.app/"
+        with zipfile.ZipFile(self.root / "demo.ipa", "w") as z:
+            z.writestr(prefix+"zh-Hans.lproj/InfoPlist.strings",
+                       '"CFBundleDisplayName" = "记事本";'.encode("utf-16"))
+            z.writestr(prefix+"PlugIns/Ext.appex/AppIcon60x60@3x.png", b"extension")
+            z.writestr(prefix+"AppIcon60x60@2x.png", b"icon")
+            result = ios_display(z, prefix, {"CFBundleName":"Notes", "MinimumOSVersion":"17.0",
+                "CFBundleIcons":{"CFBundlePrimaryIcon":{"CFBundleIconFiles":["AppIcon60x60"]}}})
+            self.assertEqual(result["name"], "记事本")
+            self.assertEqual(result["minimum"], "17.0")
+            self.assertEqual(result["iconEntry"], prefix+"AppIcon60x60@2x.png")
+
     def test_signed_envelope(self):
         ca = self.root / "test.pem"
         key = self.root / "key"
@@ -86,7 +117,11 @@ class InspectorTest(unittest.TestCase):
                                   ("_CodeSignature/CodeResources",resources),("Demo",code+blob.ljust(8192,b"\0"))]:
                     z.writestr("Payload/Demo.app/"+name,data)
         sample()
-        self.assertEqual("adhoc",inspect("ios",path,ca)["signing"])
+        result = inspect("ios", path, ca)
+        self.assertEqual("adhoc", result["signing"])
+        self.assertEqual("example.demo", result["name"])
+        self.assertIsNone(result["minimum"])
+        self.assertIsNone(result["iconEntry"])
         code[300]=9
         sample()
         self.assertRaises(ValueError,inspect,"ios",path,ca)

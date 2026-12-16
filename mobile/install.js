@@ -7,6 +7,7 @@ const android = /Android/i.test(ua)
 const browserBlocked = /MicroMessenger|QQ\/|DingTalk|Weibo|; wv\)/i.test(ua)
 const names = { ios: 'iOS', android: 'Android' }
 const messages = {
+  paused: '该平台已暂停分发',
   empty: '该平台暂时没有可下载版本',
   withdrawn: '此版本已下架',
   expired: '签名已过期，请联系管理员重新上传',
@@ -18,6 +19,20 @@ function text(id, value) {
   el(id).hidden = !value
 }
 function show(option) {
+  const title = option.name || '应用安装'
+  text('name', title)
+  document.title = title + ' · ' + el('brand').textContent
+  const image = document.createElement('img')
+  image.alt = ''
+  image.onerror = () => {
+    image.onerror = null
+    image.src = '/mobile/logo.svg'
+  }
+  image.src = option.icon || '/mobile/logo.svg'
+  el('icon').replaceChildren(image)
+  text('notes', '')
+  text('minimum', option.minimum
+    ? '最低要求 · ' + (option.platform === 'ios' ? 'iOS ' : 'Android API ') + option.minimum : '')
   for (const button of el('options').children)
     button.setAttribute('aria-pressed', String(button.dataset.platform === option.platform))
   for (const id of ['meta', 'guide', 'message', 'install']) text(id, '')
@@ -70,9 +85,6 @@ async function load() {
       text('message', '请联系管理员确认分发状态或索取新二维码。')
       return
     }
-    text('name', data.name)
-    text('icon', Array.from(data.name)[0])
-    document.title = data.name + ' · ' + el('brand').textContent
     if (data.fixed)
       for (const item of data.options) {
         const btn = document.createElement('button')

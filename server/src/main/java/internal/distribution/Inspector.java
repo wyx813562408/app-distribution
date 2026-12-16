@@ -16,7 +16,15 @@ record Metadata(
         String build,
         String signing,
         String fingerprint,
-        OffsetDateTime expiresAt) {}
+        OffsetDateTime expiresAt,
+        String name,
+        String minimum,
+        String iconEntry) {
+    Metadata {
+        if (name == null || name.isBlank() || name.length() > 255) name = identifier;
+        if (minimum != null && (minimum.isBlank() || minimum.length() > 40)) minimum = null;
+    }
+}
 
 @Component
 class Inspector {

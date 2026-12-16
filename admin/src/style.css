@@ -755,3 +755,48 @@ code {
     gap: 8px;
   }
 }
+
+.app-icon {
+  width: 48px;
+  height: 48px;
+  border-radius: 22%;
+  flex: none;
+}
+.channel-name img {
+  width: 22px;
+  height: 22px;
+  border-radius: 5px;
+}
+.channel-switch {
+  color: var(--accent);
+  font-size: .9rem;
+}
+.channel-name, .os-card .row, .heading .inline {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.package-info > div, .heading > div {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.upload-form {
+  gap: 12px;
+}
+.package-summary summary {
+  cursor: pointer;
+  color: var(--accent);
+}
+.package-summary details[open] summary {
+  margin-bottom: 10px;
+}
+.compactDrop {
+  flex-direction: row;
+  gap: 10px;
+  padding: 8px 12px;
+}
+.compactDrop small {
+  flex: none;
+}
+.details > div > small {
+  display: block;
+}

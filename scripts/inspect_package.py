@@ -2,6 +2,7 @@
 import datetime as dt
 import hashlib
 import json
+from xml.parsers.expat import ExpatError
 from pathlib import Path
 import plistlib
 import re
@@ -49,16 +50,105 @@ def archive_check(z):
     check(z.testzip() is None)
 
 
+def display(value, limit=255):
+    if isinstance(value, str):
+        value = value.strip()
+        if 0 < len(value) <= limit and value.isprintable() and not value.startswith(("$(", "@")):
+            return value
+    return None
+
+
+def icon_entry(z, candidates):
+    # 只返回已检查过的包内路径。图像另行读取和缩放，不让原始图片占满解析管道。
+    for name in dict.fromkeys(candidates):
+        if not display(name, 400) or not name.lower().endswith((".png", ".jpg", ".jpeg")):
+            continue
+        if name in z.NameToInfo and 0 < z.getinfo(name).file_size <= 4 * MB:
+            return name
+    return None
+
+
+def android_display(z, path, output):
+    labels = dict(re.findall(r"^application-label(?:-([^:]+))?:'(.*)'$", output, re.M))
+    title = next((labels[k] for k in ("zh-CN", "zh-Hans", "zh", "", "en") if labels.get(k)), None)
+    app = re.search(r"^application: label='(.*?)' icon='([^']*)'", output, re.M)
+    if not title and app:
+        title = app[1]
+    if not title:
+        # aapt 的 badging 有时会丢失直接写在 application 上的文字标签。
+        try:
+            tree = run("aapt", "dump", "xmltree", path, "AndroidManifest.xml").decode("utf-8", "replace")
+            attrs = re.search(r"^\s*E: application [^\n]*\n((?:[ \t]+A: .*\n)+)", tree, re.M)
+            label = attrs and re.search(r'android:label(?:\([^)]+\))?="([^"]+)"', attrs[1])
+            title = label[1] if label else None
+        except (OSError, ValueError, subprocess.SubprocessError):
+            pass
+    density = re.findall(r"^application-icon-(\d{1,6}):'([^']+)'", output, re.M)
+    icons = [name for _, name in sorted(density, key=lambda x: int(x[0]), reverse=True)]
+    if app:
+        icons.append(app[2])
+    # 自适应图标的 XML 不直接呈现。仅查找同名的传统位图资源。
+    stems = {Path(name).stem for name in icons if name.endswith(".xml")}
+    icons.extend(n for n in z.namelist() if n.startswith("res/") and Path(n).stem in stems)
+    sdk = re.search(r"^sdkVersion:'(\d{1,5})'", output, re.M)
+    return dict(name=display(title), minimum=sdk[1] if sdk else None, iconEntry=icon_entry(z, icons))
+
+
+def ios_display(z, prefix, app):
+    title = display(app.get("CFBundleDisplayName"))
+    # 只查主应用的本地化文件，避免使用插件或手表应用的名称。
+    for locale in ("zh-Hans", "zh_CN", "zh-Hans-CN", app.get("CFBundleDevelopmentRegion"), "Base", "en"):
+        if not display(locale, 32) or "/" in locale:
+            continue
+        key = prefix + locale + ".lproj/InfoPlist.strings"
+        if key not in z.NameToInfo or z.getinfo(key).file_size > 65536:
+            continue
+        try:
+            data = z.read(key)
+            if data.startswith((b"bplist", b"<?xml", b"<plist")):
+                info = plistlib.loads(data)
+                local = display(info.get("CFBundleDisplayName")) if isinstance(info, dict) else None
+            else:
+                text = data.decode("utf-16" if data.startswith((b"\xff\xfe", b"\xfe\xff")) else "utf-8-sig")
+                match = re.search(r'"?CFBundleDisplayName"?\s*=\s*"([^"]+)"', text)
+                local = display(match[1]) if match else None
+            if local:
+                title = local
+                break
+        except (ValueError, plistlib.InvalidFileException, TypeError, OverflowError, ExpatError, LookupError):
+            continue
+    names = []
+    for group in ("CFBundleIcons", "CFBundleIcons~ipad"):
+        primary = app.get(group)
+        if isinstance(primary, dict):
+            primary = primary.get("CFBundlePrimaryIcon")
+        if isinstance(primary, dict) and isinstance(primary.get("CFBundleIconFiles"), list):
+            names.extend(primary["CFBundleIconFiles"][:32])
+    if isinstance(app.get("CFBundleIconFiles"), list):
+        names.extend(app["CFBundleIconFiles"][:32])
+    names.insert(0, app.get("CFBundleIconFile"))
+    choices = []
+    for name in reversed(names):
+        if display(name, 128) and "/" not in name:
+            stem = name.removesuffix(".png")
+            choices.extend(prefix + stem + s for s in ("@3x.png", "@2x.png", ".png", "@2x~ipad.png"))
+    choices.extend(n for n in z.namelist() if re.fullmatch(r"(?:AppIcon|Icon)[^/]*\.png", n.removeprefix(prefix))
+                   and n.startswith(prefix))
+    return dict(name=title or display(app.get("CFBundleName")), minimum=display(app.get("MinimumOSVersion"), 40),
+                iconEntry=icon_entry(z, choices))
+
+
 def apk(z, path):
     check("AndroidManifest.xml" in z.namelist() and z.getinfo("AndroidManifest.xml").file_size <= 4 * MB)
     signed = run("apksigner", "verify", "--print-certs", path).decode("utf-8", "replace")
     cert = re.search(r"^Signer #1 certificate SHA-256 digest: ([0-9a-f]{64})$", signed, re.M)
     check(cert)
-    line = run("aapt", "dump", "badging", path).decode("utf-8", "replace").splitlines()[0]
+    output = run("aapt", "dump", "badging", path).decode("utf-8", "replace")
+    line = output.splitlines()[0]
     info = re.match(r"package: name='([^']+)' versionCode='(\d+)' versionName='([^']+)'", line)
     check(info and "split='" not in line)
     return dict(identifier=info[1], version=info[3], build=info[2], signing="apk",
-                fingerprint=cert[1], expiresAt=None)
+                fingerprint=cert[1], expiresAt=None, **android_display(z, path, output))
 
 
 def profile_type(profile, bundle):
@@ -178,7 +268,8 @@ def ipa(z, roots):
         fingerprint, cert_end = verify_code(read(executable, 192), raw,
             read("_CodeSignature/CodeResources", 16), profile, Path(temp))
     return dict(identifier=bundle, version=app["CFBundleShortVersionString"], build=app["CFBundleVersion"],
-                signing=signing, fingerprint=fingerprint, expiresAt=min(expiry, cert_end).isoformat())
+                signing=signing, fingerprint=fingerprint, expiresAt=min(expiry, cert_end).isoformat(),
+                **ios_display(z, prefix, app))
 
 
 def inspect(platform, path, roots):
@@ -186,10 +277,12 @@ def inspect(platform, path, roots):
         archive_check(archive)
         check(platform in ("android", "ios"))
         result = apk(archive, path) if platform == "android" else ipa(archive, roots)
+    # 展示字段缺失不影响验签和归属，必需字段仍严格校验。
     check(re.fullmatch(r"[a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)+", result["identifier"]))
     check(len(result["identifier"]) <= 255)
     for key in ["version", "build"]:
-        check(isinstance(result[key], str) and 0 < len(result[key]) <= 100 and result[key].isprintable())
+        check(isinstance(result[key], str) and 0 < len(result[key]) <= 100 and result[key].strip() and result[key].isprintable())
+    result["name"] = result.get("name") or result["identifier"]
     return result
 
 
@@ -197,7 +290,7 @@ if __name__ == "__main__":
     try:
         resource.setrlimit(resource.RLIMIT_CPU, (50, 55))
         resource.setrlimit(resource.RLIMIT_FSIZE, (16 * MB, 16 * MB))
-        print(json.dumps(inspect(*sys.argv[1:])))
+        print(json.dumps(inspect(*sys.argv[1:]), ensure_ascii=False))
     except FileNotFoundError:
         sys.exit(2)
     except Exception:

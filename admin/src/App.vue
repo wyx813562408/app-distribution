@@ -17,7 +17,6 @@ import {
   Key,
   ArrowRight,
   Refresh,
-  EditPen,
   SwitchButton,
   Lock,
   User,
@@ -35,6 +34,8 @@ import {
   type Product,
   type Platform,
   type Channel,
+  icon, minimum, signing,
+  type Receipt,
   type Version,
 } from './api'
 import UploadPanel from './UploadPanel.vue'
@@ -50,6 +51,7 @@ const name = ref('admin'),
   search = ref(''),
   selection = ref(''),
   error = ref('')
+const initial = ref<string>(), merging = ref(false), source = ref('')
 const settings = ref(''),
   upload = ref(false),
   pending = ref(0),
@@ -64,7 +66,7 @@ const selected = computed(() => products.value.find((p) => p.product.id === sele
 const channel = computed(() => selected.value?.channels.find((c) => c.track.platform === platform.value))
 const results = computed(() =>
   products.value.filter((p) =>
-    [p.product.name, ...p.channels.map((c) => c.track.identifier)]
+    [p.product.name, ...p.channels.flatMap((c) => [c.track.identifier, c.versions[0]?.data.displayName])]
       .join(' ')
       .toLowerCase()
       .includes(search.value.toLowerCase().trim()),
@@ -98,6 +100,7 @@ function signout() {
   settings.value = ''
   password.value = ''
   share.value = chosen.value = replacing.value = undefined
+  merging.value = false
   upload.value = false
 }
 window.addEventListener('session-ended', signout)
@@ -133,28 +136,46 @@ async function login() {
     await refresh()
   })
 }
-async function edit(create = false) {
-  const result = await ElMessageBox.prompt(
-    '填写一个便于同事识别的名称',
-    create ? '新建应用' : '修改应用名称',
-    {
-      inputValue: create ? '' : selected.value?.product.name,
-      confirmButtonText: '保存',
-      cancelButtonText: '取消',
-      inputValidator: (v) => !!v?.trim() && v.length <= 64,
-      inputErrorMessage: '请输入 1 至 64 个字符',
-    },
-  ).catch(() => null)
-  if (!result) return
-  await perform(async () => {
-    const data = await request<{ id: string }>(create ? 'products' : 'products/' + selection.value, {
-      name: result.value.trim(),
-    })
+function startUpload(id?: string) {
+  initial.value = id
+  drawer.value = false
+  upload.value = true
+}
+function uploaded(receipt: Receipt) {
+  perform(async () => {
     await refresh()
-    if (create) {
-      search.value = ''
-      choose(data.id)
-    }
+    search.value = ''
+    choose(receipt.productId)
+    platform.value = receipt.platform
+  })
+}
+function latest(p: Product) {
+  return p.channels.flatMap(c => c.versions.slice(0, 1))
+    .sort((a, b) => Date.parse(b.data.uploadedAt) - Date.parse(a.data.uploadedAt))[0]
+}
+async function toggle(c: Channel) {
+  const paused = !c.track.paused
+  const message = paused ? '固定码、历史版本码和文件下载将一起暂停。' : '仅恢复仍有效的版本，应用总开关保持不变。'
+  const id = selection.value
+  if (await confirm(message, (paused ? '暂停 ' : '恢复 ') + label[c.track.platform] + ' 分发'))
+    await perform(async () => {
+      await request('products/' + id + '/channels/' + c.track.platform, { paused })
+      await refresh()
+    })
+}
+const candidates = computed(() => products.value.filter(p => p.product.id !== selection.value &&
+  p.channels.some(c => c.track.identifier)))
+const incoming = computed(() => candidates.value.find(p => p.product.id === source.value))
+const moved = computed(() => incoming.value?.channels.filter(c => c.track.identifier) || [])
+const conflict = computed(() => moved.value.some(c => selected.value?.channels.some(
+  own => own.track.platform === c.track.platform && own.track.identifier)))
+async function merge() {
+  if (!incoming.value || conflict.value) return
+  await perform(async () => {
+    await request('products/' + selection.value + '/merge', { source: source.value })
+    merging.value = false
+    await refresh()
+    ElMessage.success('关联成功，原版本码已保留')
   })
 }
 async function control(reset = false) {
@@ -163,7 +184,7 @@ async function control(reset = false) {
   const message = reset
     ? '旧固定码将永久失效，所有独立版本码保持不变。'
     : p.paused
-      ? '恢复两个平台仍然有效的入口。已下架版本和旧码保持失效。'
+      ? '恢复仍然有效的入口。各平台单独设置的暂停保持不变。'
       : '两个平台的固定码和所有版本码将停止提供下载。'
   if (await confirm(message, action + ' · ' + p.name))
     await perform(async () => {
@@ -272,7 +293,7 @@ onMounted(async () => {
       />
       <div class="row aside-label">
         <b>我的应用 · {{ products.length }}</b
-        ><button @click="edit(true)" aria-label="新建应用">
+        ><button @click="startUpload()" aria-label="上传安装包">
           <ElIcon><Plus /></ElIcon>
         </button>
       </div>
@@ -283,8 +304,7 @@ onMounted(async () => {
           :class="{ active: selection === p.product.id }"
           @click="choose(p.product.id)"
         >
-          <span class="tile">{{ p.product.name.slice(0, 1) }}</span
-          ><span class="truncate">{{ p.product.name }}</span
+          <img class="tile" :src="icon(latest(p))" alt="" /><span class="truncate">{{ p.product.name }}</span
           ><span v-if="p.product.paused">Ⅱ</span>
         </button>
         <p v-if="!results.length" class="hint">{{ products.length ? '没有匹配的应用' : '暂未添加应用' }}</p>
@@ -325,7 +345,7 @@ onMounted(async () => {
           <button title="刷新" aria-label="刷新" @click="perform(refresh)">
             <ElIcon><Refresh /></ElIcon>
           </button>
-          <ElButton :icon="Plus" @click="edit(true)">新建应用</ElButton>
+          <ElButton :icon="Plus" @click="startUpload()">上传安装包</ElButton>
         </div>
       </header>
       <div class="content" v-if="selected && channel">
@@ -346,10 +366,8 @@ onMounted(async () => {
         <div class="row heading">
           <div>
             <div class="inline">
+              <img class="app-icon" :src="icon(latest(selected))" alt="" />
               <h1>{{ selected.product.name }}</h1>
-              <button title="修改名称" aria-label="修改名称" @click="edit()">
-                <ElIcon><EditPen /></ElIcon>
-              </button>
               <span class="status" :class="{ muted: selected.product.paused }">{{
                 selected.product.paused ? '已暂停' : '分发已开启'
               }}</span>
@@ -359,8 +377,9 @@ onMounted(async () => {
             </button>
           </div>
           <div class="inline">
+            <ElButton v-if="candidates.length" @click="source = ''; merging = true">关联应用</ElButton>
             <ElButton @click="control()">{{ selected.product.paused ? '恢复分发' : '暂停分发' }}</ElButton>
-            <ElButton type="primary" :icon="Upload" @click="upload = true">上传版本</ElButton>
+            <ElButton type="primary" :icon="Upload" @click="startUpload(selection)">上传版本</ElButton>
           </div>
         </div>
         <div class="overview">
@@ -381,13 +400,19 @@ onMounted(async () => {
           <article v-for="c in selected.channels" :key="c.track.platform" class="os-card">
             <div class="row">
               <h3>{{ label[c.track.platform] }}</h3>
+              <button v-if="c.track.identifier" class="channel-switch" :disabled="busy"
+                @click="toggle(c)">{{ c.track.paused ? '恢复分发' : '暂停分发' }}</button>
               <small>{{ c.versions.length }} / {{ site.maxVersions }} 个版本</small>
             </div>
             <div class="release">
+              <span v-if="c.track.paused" class="status muted">平台已暂停</span>
               {{ current(c)?.data.version || '暂无当前版' }}
               <small v-if="current(c)"
                 >({{ current(c)?.data.build }}) {{ current(c)?.status === 'expired' ? '已过期' : '' }}</small
               >
+            </div>
+            <div v-if="current(c)" class="inline channel-name">
+              <img :src="icon(current(c))" alt="" /><span class="truncate">{{ current(c)?.data.displayName }}</span>
             </div>
             <p class="truncate" :title="c.track.identifier || ''">
               {{ c.track.identifier || '首次上传后绑定包标识' }}
@@ -411,7 +436,7 @@ onMounted(async () => {
             <ElIcon><Upload /></ElIcon>
             <h3>还没有 {{ label[platform] }} 版本</h3>
             <p>上传已签名的 {{ platform === 'ios' ? 'IPA' : 'APK' }} 文件，为团队准备试装。</p>
-            <ElButton @click="upload = true">选择安装包</ElButton>
+            <ElButton @click="startUpload(selection)">选择安装包</ElButton>
           </div>
           <div v-else class="table-wrap">
             <table>
@@ -432,7 +457,10 @@ onMounted(async () => {
                     ><small>{{ v.data.sha256.slice(0, 10) }}</small>
                   </td>
                   <td>
-                    <span
+                    <span v-if="v.status === 'ready' && (channel.track.paused || selected.product.paused || !enabled)" class="status muted">
+                      {{ v.data.id === channel.track.currentId ? '当前版 · 已暂停' : '已暂停' }}
+                    </span>
+                    <span v-else
                       class="status"
                       :class="{
                         muted: v.status !== 'ready',
@@ -460,7 +488,7 @@ onMounted(async () => {
                   </td>
                   <td>
                     <div class="links">
-                      <button v-if="v.link" @click="openCode(v)">版本码</button>
+                      <button v-if="v.link && enabled && !selected.product.paused && !channel.track.paused" @click="openCode(v)">版本码</button>
                       <button
                         v-if="v.link && v.data.id !== channel.track.currentId"
                         @click="change(v, 'publish')"
@@ -482,24 +510,39 @@ onMounted(async () => {
       </div>
       <article v-else class="empty first">
         <img src="/mobile/logo.svg" alt="" />
-        <h2>创建第一个应用</h2>
-        <p>为 iOS 和 Android 分配一个固定二维码，分别管理两个平台的版本。</p>
-        <ElButton type="primary" :icon="Plus" @click="edit(true)">新建应用</ElButton>
+        <h2>上传第一个安装包</h2>
+        <p>选择 IPA 或 APK，按包内 App ID 自动创建应用并生成二维码。</p>
+        <ElButton type="primary" :icon="Upload" @click="startUpload()">选择安装包</ElButton>
       </article>
     </section>
 
-    <UploadPanel
-      v-if="selected && upload"
-      :product="selected"
-      :max-versions="site.maxVersions"
-      @close="upload = false"
-      @done="
-        (p) => {
-          platform = p
-          perform(refresh)
-        }
-      "
-    />
+    <UploadPanel v-if="upload" :products="products" :initial="initial"
+      @close="upload = false" @done="uploaded" />
+    <ElDialog v-model="merging" title="关联应用" width="510px" align-center>
+      <div class="details" v-if="selected">
+        <b>保留主应用 · {{ selected.product.name }}</b>
+        <small>{{ selected.product.id }}</small>
+        <ElSelect v-model="source" placeholder="选择转入的应用" aria-label="选择转入的应用" filterable>
+          <ElOption v-for="p in candidates" :key="p.product.id" :value="p.product.id"
+            :label="p.product.name + ' · ' + p.channels.map(c => c.track.identifier).filter(Boolean).join(' / ')" />
+        </ElSelect>
+        <div v-for="c in moved" :key="c.track.platform">
+          <b>{{ label[c.track.platform] }} · {{ c.track.identifier }}</b>
+          <p>保留 {{ c.versions.length }} 个版本 · 当前版 {{ current(c)?.data.version || '无' }}
+            · {{ incoming?.product.paused || c.track.paused ? '保持暂停' : '分发开启' }}</p>
+          <small v-for="v in c.versions" :key="v.data.id">{{ versionText(v) }} · {{ states[v.status] }}</small>
+        </div>
+        <p v-if="conflict" class="notice" role="alert">主应用已有相同平台，无法重复关联。双方应用保持不变。</p>
+        <p v-else-if="incoming" class="notice">
+          关联后「{{ incoming.product.name }}」的固定码将永久失效，原版本码继续指向各自安装包。
+          保留两端原有暂停状态。
+        </p>
+      </div>
+      <template #footer>
+        <ElButton :disabled="busy" @click="merging = false">取消</ElButton>
+        <ElButton type="primary" :loading="busy" :disabled="!incoming || conflict" @click="merge">确认关联</ElButton>
+      </template>
+    </ElDialog>
     <SettingsPanel v-if="settings" :kind="settings" @close="settings = ''" @logout="signout" />
     <ElDialog :model-value="!!share" @close="share = undefined" title="扫码安装" width="410px" align-center>
       <div v-if="share" class="share">
@@ -514,9 +557,14 @@ onMounted(async () => {
     </ElDialog>
     <ElDialog :model-value="!!chosen" title="版本详情" @close="chosen = undefined" width="530px" align-center>
       <div v-if="chosen" class="details">
-        <h3>{{ versionText(chosen) }}</h3>
+        <div class="inline package-info">
+          <img class="app-icon" :src="icon(chosen)" alt="" />
+          <div><h3>{{ chosen.data.displayName }}</h3><small>{{ chosen.data.identifier }}</small></div>
+        </div>
+        <b>{{ label[chosen.data.platform] }} · {{ versionText(chosen) }} · {{ size(chosen.data.bytes) }}</b>
+        <p>最低系统 {{ minimum(chosen.data) }} · 上传于 {{ date(chosen.data.uploadedAt) }}</p>
         <p>{{ chosen.data.notes || '未填写更新说明' }}</p>
-        <b>签名类型</b>{{ chosen.data.signing
+        <b>签名类型</b>{{ signing(chosen.data.signing)
         }}<b v-if="chosen.data.expiresAt">有效期至 {{ date(chosen.data.expiresAt) }}</b>
         <b>签名证书 SHA-256</b><code>{{ chosen.data.fingerprint }}</code
         ><b>文件 SHA-256</b><code>{{ chosen.data.sha256 }}</code>

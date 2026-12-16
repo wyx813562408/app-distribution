@@ -130,7 +130,9 @@ class Accounts implements ApplicationRunner {
 
     @GetMapping("/health")
     Map<String, String> health() {
-        db.queryForObject("SELECT count(*) FROM api_keys", Long.class);
+        // 首次启动时，HTTP 监听会早于管理员初始化。避免升级检查过早放行登录。
+        if (db.queryForObject("SELECT count(*) FROM api_keys,admin_users WHERE id=1 AND username='admin'",
+                Long.class) != 1) throw new Problem(503, "正在初始化分发服务");
         return Map.of("status", "UP");
     }
 }
@@ -140,7 +142,10 @@ class Access extends OncePerRequestFilter {
     private final Accounts accounts;
     private final Semaphore uploads = new Semaphore(2);
 
-    Access(Accounts accounts) {
+    private final Catalog catalog;
+
+    Access(Accounts accounts, Catalog catalog) {
+        this.catalog = catalog;
         this.accounts = accounts;
     }
 
@@ -186,14 +191,17 @@ class Access extends OncePerRequestFilter {
                 }
             }
         }
-        if (upload && !uploads.tryAcquire()) {
+        boolean parsing = upload || path.equals("/api/previews") && method.equals("POST");
+        if (parsing && !uploads.tryAcquire()) {
             reject(response, 429, "同时上传的文件过多，请稍后再试");
             return;
         }
         try {
+            // multipart 延迟解析，在读取大文件前记录时点，识别后仅比较实际平台的变更。
+            if (upload) request.setAttribute("uploadStart", catalog.clock());
             chain.doFilter(request, response);
         } finally {
-            if (upload) uploads.release();
+            if (parsing) uploads.release();
         }
     }
 

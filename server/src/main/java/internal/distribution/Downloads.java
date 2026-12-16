@@ -44,7 +44,10 @@ class Downloads {
             String build,
             long bytes,
             String notes,
-            String url) {}
+            String url,
+            String name,
+            String minimum,
+            String icon) {}
 
     record Landing(String name, boolean fixed, List<Option> options) {}
 
@@ -62,6 +65,8 @@ class Downloads {
                                 ? (String) links.getFirst().get("product_id")
                                 : release.productId());
         if (product.paused()) throw new Problem(423, "已暂停分发");
+        if (release != null && catalog.track(product.id(), release.platform()).paused())
+            throw new Problem(423, "该平台已暂停分发");
         return new Source(product, release);
     }
 
@@ -84,25 +89,34 @@ class Downloads {
         if (src.version() != null) options.add(option(token, src.version()));
         else
             for (String platform : Catalog.PLATFORMS) {
-                String id = catalog.track(src.product().id(), platform).currentId();
+                Track track = catalog.track(src.product().id(), platform);
+                String id = track.currentId();
                 options.add(
-                        id == null
-                                ? new Option(platform, "empty", null, null, 0, null, null)
+                        track.paused() || id == null
+                                ? unavailable(platform, track.paused() ? "paused" : "empty")
                                 : option(token, catalog.release(id)));
             }
-        return new Landing(src.product().name(), src.version() == null, options);
+        // 全局产品名可能来自刚上传的试装包，固定入口只使用可见版本的资料。
+        String title = options.stream().map(Option::name).filter(Objects::nonNull)
+                .findFirst().orElse("应用安装");
+        return new Landing(title, src.version() == null, options);
+    }
+
+    private Option unavailable(String platform, String state) {
+        return new Option(platform, state, null, null, 0, null, null, null, null, null);
     }
 
     private Option option(String token, Release r) {
         String state = r.status();
         if (r.ready() && !store.read(r.id()).isReadable()) state = "missing";
         if (!"ready".equals(state))
-            return new Option(r.platform(), state, null, null, 0, null, null);
+            return unavailable(r.platform(), state);
         long expires = Instant.now().getEpochSecond() + 7200;
-        String url =
-                base(token, r.id(), expires, sign(token, r.id(), expires))
+        String base = base(token, r.id(), expires, sign(token, r.id(), expires));
+        String url = base
                         + (r.platform().equals("ios") ? "/manifest.plist" : "/file.apk");
-        return new Option(r.platform(), state, r.version(), r.build(), r.bytes(), r.notes(), url);
+        return new Option(r.platform(), state, r.version(), r.build(), r.bytes(), r.notes(), url,
+                r.displayName(), r.minimum(), r.hasIcon() ? base + "/icon.png" : null);
     }
 
     private String base(String token, String id, long expires, String mac) {
@@ -127,6 +141,8 @@ class Downloads {
             throw new Problem(410, "安装地址过期，请重新扫码");
         var src = source(token);
         Release r = catalog.release(id);
+        if (catalog.track(r.productId(), r.platform()).paused())
+            throw new Problem(423, "该平台已暂停分发");
         if (!src.product().id().equals(r.productId())
                 || src.version() != null && !src.version().id().equals(id)
                 || !r.ready()
@@ -135,6 +151,12 @@ class Downloads {
     }
 
     private static final String ENTRY = "/share/{token}/{id}/{expires}/{mac}";
+
+    @GetMapping(value=ENTRY + "/icon.png", produces="image/png")
+    byte[] image(@PathVariable String token, @PathVariable String id,
+            @PathVariable long expires, @PathVariable String mac) {
+        return catalog.icon(validate(token, id, expires, mac).id());
+    }
 
     @GetMapping(ENTRY + "/manifest.plist")
     ResponseEntity<byte[]> manifest(
@@ -162,7 +184,7 @@ class Downloads {
                                 escape(base(token, id, expires, mac) + "/file.ipa"),
                                 escape(r.identifier()),
                                 escape(r.build()),
-                                escape(catalog.product(r.productId()).name()));
+                                escape(r.displayName()));
         return ResponseEntity.ok()
                 .contentType(MediaType.APPLICATION_XML)
                 .body(xml.getBytes(StandardCharsets.UTF_8));

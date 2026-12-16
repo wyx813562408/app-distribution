@@ -58,7 +58,7 @@ onMounted(() => {
   >
     <div v-if="kind === 'key'" class="details">
       <b>{{ enabled === undefined ? '正在查询' : enabled ? '已启用' : '未启用' }}</b>
-      <p>所有应用共用一个密钥，可上传、请求立即发布和查询回执。请保存到构建环境的秘密变量中。</p>
+      <p>所有应用共用一个密钥，可通过上传自动创建应用、关联空缺平台、请求立即发布和查询回执。请保存到构建环境的秘密变量中。</p>
       <div v-if="secret" class="notice">
         仅展示一次，关闭后无法找回。<code>{{ secret }}</code>
         <ElButton

@@ -11,11 +11,12 @@ import uuid
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("package", type=Path, nargs="?")
-parser.add_argument("--product", type=uuid.UUID, help="后台应用 ID")
+parser.add_argument("--product", type=uuid.UUID, help="可选的后台应用编号，默认按包内 App ID 归类")
 parser.add_argument("--notes", default="")
 parser.add_argument("--publish", action="store_true", help="显式请求发布，默认试装")
 parser.add_argument("--request-id", type=uuid.UUID, default=uuid.uuid4())
 parser.add_argument("--status", type=uuid.UUID, help="仅查询指定回执")
+parser.add_argument("--show-icon", action="store_true", help="输出 Base64 PNG 图标，默认仅输出 hasIcon")
 parser.add_argument("--show-link", action="store_true", help="输出免登录链接，避免在共享日志中使用")
 
 
@@ -61,8 +62,8 @@ def status(request):
 
 
 def upload(args):
-    if not args.product or not args.package or not args.package.is_file():
-        raise Failure("请提供 --product 及安装包文件")
+    if not args.package or not args.package.is_file():
+        raise Failure("请提供安装包文件")
     ext = args.package.suffix.lower()
     if ext not in (".apk", ".ipa") or not 0 < args.package.stat().st_size <= 512*1024*1024:
         raise Failure("需要 512 MB 以内的 APK 或 IPA")
@@ -70,6 +71,8 @@ def upload(args):
     prefix = b""
     for name, value in {"product":args.product, "requestId":args.request_id, "notes":args.notes,
                         "publish":str(args.publish).lower()}.items():
+        if name == "product" and value is None:
+            continue
         prefix += (f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{value}\r\n').encode()
     prefix += (f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="app{ext}"\r\n'
                'Content-Type: application/octet-stream\r\n\r\n').encode()
@@ -104,7 +107,14 @@ def main(args):
             return 3
     if not args.show_link:
         result.pop("link", None)
+    if "icon" in result:
+        # 图标可能有数万字符，默认让构建日志只显示是否识别成功。
+        result["hasIcon"] = bool(result["icon"])
+        if not args.show_icon:
+            result.pop("icon")
     print(json.dumps(result, ensure_ascii=False))
+    if result.get("corrected"):
+        print("已按包内 App ID 纠正归属，请核对回执中的 productId", file=sys.stderr)
     if result["duplicated"]:
         print("重复文件，保留原状态", file=sys.stderr)
     elif result["published"]:
